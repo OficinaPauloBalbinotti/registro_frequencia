@@ -2,8 +2,14 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>Folha de Frequência</title>
+<meta name="theme-color" content="#363435">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="icon" href="icons/icon-192.png">
+<script src="pwa.js" defer></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Oswald:wght@500;600;700&display=swap" rel="stylesheet">
@@ -97,6 +103,13 @@
     *{transition:none !important; animation:none !important;}
     .stagger{opacity:1 !important;} /* sem animação, garante que as linhas apareçam */
   }
+
+  .wrap{padding-bottom:calc(60px + env(safe-area-inset-bottom, 0px));padding-top:calc(14px + env(safe-area-inset-top, 0px));}
+  .install-panel{color:#fff;border:1px solid #656365;border-radius:12px;padding:12px;margin:0 0 14px;background:#454344;}
+  .install-panel button{min-height:44px;}
+  .install-panel[hidden], #installLink[hidden]{display:none!important;}
+  .install-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;}
+  @media(max-width:560px){.inp,.field input,.field select{font-size:16px;}.field input,.field select{min-height:44px;}}
 </style>
 </head>
 <body>
@@ -119,7 +132,14 @@
       style="position:absolute;right:0;top:0;padding:7px 11px;font-size:16px;line-height:1;">⚙</button>
   </div>
   <div id="syncStatus" class="sync-pill" onclick="abrirConfig()" style="display:none;"></div>
+  <section id="installPanel" class="install-panel" hidden>
+    <strong>Frequência na sua tela inicial</strong>
+    <div style="font-size:14px;margin-top:4px">Abra como um aplicativo, sem procurar o link no navegador.</div>
+    <div class="install-actions"><button id="installButton" class="btn btn-primary" type="button">Instalar aplicativo</button><button id="installLater" class="btn btn-ghost" type="button">Agora não</button></div>
+    <p id="installHelp" hidden aria-live="polite" style="font-size:14px;line-height:1.5;margin-bottom:0"></p>
+  </section>
   <div id="app"></div>
+  <button id="installLink" class="btn btn-ghost" type="button" hidden style="margin-top:18px;width:100%">Instalar / adicionar à tela inicial</button>
 </div>
 
 <script>
@@ -203,6 +223,7 @@ function load(){
 function save(){
   try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
   catch(e){ console.error("Falha ao salvar", e); }
+  try { localStorage.setItem(PENDING_KEY, JSON.stringify({sha:ghSha})); } catch(e){}
   agendarSalvarRemoto();
 }
 
@@ -211,10 +232,13 @@ function save(){
 // digitado uma vez pelo botão ⚙. A leitura funciona em qualquer aparelho (repositório público);
 // a gravação exige o token.
 const SYNC = { owner:"WolffsRoom", repo:"registro_frequencia", path:"dados.json", branch:"main" };
+const PENDING_KEY = "folha-frequencia:pending:v1";
+function pending(){try{return JSON.parse(localStorage.getItem(PENDING_KEY));}catch(e){return null;}}
+let savingRemote = false;
 const TOKEN_KEY = "folha-frequencia:gh-token";
 const TOKEN_PATH = "token.enc.json"; // token criptografado, compartilhado entre aparelhos
 const PW_KEY = "folha-frequencia:pw"; // senha do login (só na sessão) — chave da criptografia
-let ghSha = null;         // sha do dados.json remoto
+let ghSha = localStorage.getItem("folha-frequencia:last-sha") || null;         // sha do dados.json remoto
 let ghShaToken = null;    // sha do token.enc.json remoto
 let syncTimer = null;     // debounce das gravações
 let carregandoRemoto = false; // evita commit redundante durante a carga inicial
@@ -256,7 +280,7 @@ function setSync(estado, msg){
   const mapa = {
     saving: ["Salvando no GitHub…", "#d9c07a"],
     saved:  ["✓ Sincronizado com o GitHub", "#8fc7a1"],
-    local:  ["● Somente neste aparelho — toque para configurar", "#c9c7c8"],
+    local:  [msg || "● Somente neste aparelho — toque para configurar", "#c9c7c8"],
     error:  [msg || "Erro ao sincronizar — toque para reconfigurar", "#f0a08c"],
   };
   const par = mapa[estado] || ["",""];
@@ -273,11 +297,13 @@ async function ghGet(){
 
 // carrega os dados do repositório (fonte da verdade entre aparelhos)
 async function carregarRemoto(){
+  if(pending()) return false;
   try{
     const r = await ghGet();
     if(r.status === 200){
       const j = await r.json();
-      ghSha = j.sha;
+      if(pending()) return false;
+      ghSha = j.sha; localStorage.setItem("folha-frequencia:last-sha", ghSha);
       const d = JSON.parse(b64DecodeUtf8((j.content||"").replace(/\n/g,"")));
       if(Array.isArray(d.people)){
         carregandoRemoto = true;
@@ -361,9 +387,20 @@ function agendarSalvarRemoto(){
 async function salvarRemoto(ehRetry){
   const t = getToken();
   if(!t){ setSync("local"); return; }
+  if(savingRemote) return;
+  savingRemote = true;
   setSync("saving");
   try{
-    const conteudo = b64EncodeUtf8(JSON.stringify({ people: state.people }, null, 2));
+    const snapshot = JSON.stringify(state.people);
+    const pend = pending();
+    if(pend){
+      const check = await ghGet();
+      if(check.status !== 200 && check.status !== 404) throw new Error("Não foi possível verificar os dados remotos");
+      const remoteSha = check.status === 200 ? (await check.json()).sha : null;
+      if(remoteSha !== pend.sha){setSync("error", "Conflito de sincronização — dados locais preservados");return;}
+      ghSha = remoteSha;
+    }
+    const conteudo = b64EncodeUtf8(JSON.stringify({ people: JSON.parse(snapshot) }, null, 2));
     const body = { message:"Atualiza dados da folha de frequência", content:conteudo, branch:SYNC.branch };
     if(ghSha) body.sha = ghSha;
     const r = await fetch(apiUrl(), {
@@ -372,17 +409,18 @@ async function salvarRemoto(ehRetry){
       body: JSON.stringify(body),
     });
     if(r.status === 200 || r.status === 201){
-      ghSha = (await r.json()).content.sha;
-      setSync("saved");
-    } else if(r.status === 409 && !ehRetry){
-      await atualizarSha();
-      return salvarRemoto(true); // reenvia mantendo os dados deste aparelho
+      ghSha = (await r.json()).content.sha; localStorage.setItem("folha-frequencia:last-sha", ghSha);
+      if(JSON.stringify(state.people) === snapshot){localStorage.removeItem(PENDING_KEY);setSync("saved");}
+      else {localStorage.setItem(PENDING_KEY, JSON.stringify({sha:ghSha}));agendarSalvarRemoto();}
+    } else if(r.status === 409 || r.status === 422){
+      setSync("error", "Conflito de sincronização — dados locais preservados");
     } else {
       let m = "Erro " + r.status;
       try{ const j = await r.json(); if(j.message) m += ": " + j.message; }catch(e){}
       setSync("error", m);
     }
-  }catch(e){ setSync("error", "Sem conexão"); }
+  }catch(e){ setSync("error", "Sincronização pendente — dados locais preservados"); }
+  finally{savingRemote=false;}
 }
 
 function abrirConfig(){
@@ -402,7 +440,7 @@ function abrirConfig(){
   if(v.toUpperCase() === "REMOVER"){ setToken(""); setSync("local"); return; }
   setToken(v);
   (async ()=>{
-    await atualizarSha(); await salvarRemoto(false);
+    if(pending()) await salvarRemoto(false); else {await carregarRemoto(); renderApp();}
     await atualizarShaToken(); await salvarTokenRemoto(false); // compartilha (cifrado) com os outros aparelhos
   })();
 }
@@ -908,10 +946,10 @@ async function tentarLogin(){
         if(!ghShaToken) await salvarTokenRemoto(false);
       } else {
         // não tenho: tenta pegar o token compartilhado (cifrado) e decifrar com a senha
-        const ok = await carregarTokenRemoto();
-        if(ok){ await carregarRemoto(); renderApp(); }
+        await carregarTokenRemoto();
       }
-      setSync(getToken() ? "saved" : "local");
+      const loaded = await carregarRemoto(); renderApp();
+      if(pending()) agendarSalvarRemoto(); else if(loaded) setSync(getToken() ? "saved" : "local"); else setSync("error", "Sem conexão — dados locais");
     })();
   } else {
     document.getElementById("senhaErro").textContent = "Senha incorreta";
@@ -929,7 +967,7 @@ if(estaAutenticado()){
   document.getElementById("senhaInput").focus();
 }
 // status inicial de sincronização + carga dos dados do repositório
-setSync(getToken() ? "saved" : "local");
+setSync("local", "Verificando sincronização…");
 (async ()=>{
   if(estaAutenticado()){
     if(getToken()){
@@ -941,10 +979,14 @@ setSync(getToken() ? "saved" : "local");
       await carregarTokenRemoto();
     }
   }
+  if(!estaAutenticado()) return;
   const ok = await carregarRemoto();
   renderApp();
-  if(ok) setSync(getToken() ? "saved" : "local");
+  if(pending() && estaAutenticado()) agendarSalvarRemoto();
+  else if(ok) setSync(getToken() ? "saved" : "local");
+  else setSync("error", "Sem conexão — dados locais");
 })();
+window.addEventListener("online",()=>{if(estaAutenticado() && pending()) agendarSalvarRemoto();});
 </script>
 </body>
 </html>

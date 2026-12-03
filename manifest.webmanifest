@@ -1,0 +1,31 @@
+{
+  "id": "./",
+  "name": "Folha de Frequência",
+  "short_name": "Frequência",
+  "lang": "pt-BR",
+  "start_url": "./folha-frequencia.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#363435",
+  "theme_color": "#363435",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
